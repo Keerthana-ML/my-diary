@@ -89,9 +89,9 @@ body.preview #print{background:#fffcf4;border-radius:12px}
 <h2>What I learnt today</h2><textarea id="learnt" aria-label="What I learnt today"></textarea>
 <div id="photos"></div><label class="btn">Add photos<input type="file" id="file" accept="image/*" multiple hidden></label>
 <h2>Today’s habits</h2><div id="habits"></div><button id="addh">+ Add habit</button>
-<div id="buddy"></div></section></main>
+<div id="buddy"></div><p style="margin-top:14px"><button id="delEntry" type="button">Delete entry</button></p></section></main>
 <nav><button id="backup">Back up diary</button><label class="btn">Restore backup<input type="file" id="restore" accept=".json" hidden></label></nav>
-<dialog id="dlg"></dialog><dialog id="light"><img alt="Photo"></dialog><div id="toast"></div><div id="print"></div>
+<dialog id="dlg"></dialog><dialog id="pinDlg"></dialog><dialog id="light"><img alt="Photo"></dialog><div id="toast"></div><div id="print"></div>
 <script>
 const $=s=>document.querySelector(s),MOODS=['Lovely','Happy','Calm','Low','Upset'],OLD=['\u{1F970}','\u{1F60A}','\u{1F60C}','\u{1F622}','\u{1F624}'],word=m=>MOODS[OLD.indexOf(m)]||m;
 const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -105,11 +105,13 @@ const raw=()=>tx('entries','readonly',s=>s.getAll()),all=async()=>(await raw()).
 const hash=async t=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 const setKV=(k,v)=>tx('kv','readwrite',s=>{if(['habits','challenge','theme'].includes(k)){const req=s.get('settingsAt');req.onsuccess=()=>s.put(Math.max(Date.now(),(req.result||0)+1),'settingsAt');window.queueSync?.()}return s.put(v,k)}).catch(()=>toast('Could not save'));
 function toast(m){const t=$('#toast');t.textContent=m;t.style.opacity=1;clearTimeout(t.t);t.t=setTimeout(()=>t.style.opacity=0,1800)}
-const has=e=>e.did||e.learnt||e.mood||e.timeSet||e.photos.length||e.done.length;
-async function write(e){clearTimeout(timers[e.date]);delete timers[e.date];try{if(!has(e)&&!e.updated)return;e.updated=Math.max(Date.now(),(e.updated||0)+1);e.dirty=1;await tx('entries','readwrite',s=>s.put(e));window.queueSync?.();toast('Saved')}catch{toast('Not saved: browser storage failed or is full')}}
+const has=e=>!e.deleted&&(e.did||e.learnt||e.mood||e.timeSet||e.photos.length||e.done.length);
+async function write(e){clearTimeout(timers[e.date]);delete timers[e.date];try{if(has(e))e.deleted=false;else if(!e.updated&&!e.deleted)return;e.updated=Math.max(Date.now(),(e.updated||0)+1);e.dirty=1;await tx('entries','readwrite',s=>s.put(e));window.queueSync?.();toast('Saved')}catch{toast('Not saved: browser storage failed or is full')}}
 function save(e=cur){clearTimeout(timers[e.date]);timers[e.date]=setTimeout(()=>write(e),400)}
+async function deleteEntry(e=cur){clearTimeout(timers[e.date]);delete timers[e.date];e.did='';e.learnt='';e.mood='';e.timeSet=false;e.photos=[];e.done=[];e.deleted=true;await write(e);if(e===cur)render();toast('Entry deleted')}
 const flush=()=>Object.keys(timers).forEach(k=>write(cache[k]));
-document.addEventListener('visibilitychange',flush);
+let busyUI=false,pinUnlocked=false;
+document.addEventListener('visibilitychange',()=>{if(document.hidden){flush();if(!busyUI)window.diaryPin?.lock()}});
 async function go(date){const n=++seq;let e=cache[date];if(!e){const s=await tx('entries','readonly',s=>s.get(date));e=cache[date]=cache[date]||s||{date,time:new Date().toTimeString().slice(0,5),did:'',learnt:'',mood:'',photos:[],done:[]}}if(n!==seq)return;e.mood=word(e.mood);cur=e;render();const p=$('#page');p.classList.remove('turn');p.offsetWidth;p.classList.add('turn')}
 function grow(t){t.style.height='auto';t.style.height=t.scrollHeight+'px'}
 const PALS=[
@@ -134,6 +136,7 @@ $('#grid').onclick=ev=>{const b=ev.target.closest('[data-d]');if(b){$('#dlg').cl
 const set=async v=>{ch=v;await setKV('challenge',v);challenges(y,m)};
 if(ch)$('#stop').onclick=()=>set(null);else $('#start').onclick=async()=>{const h=$('#ch').value.trim(),n=Math.floor(+$('#cd').value);if(!h||n<1||n>365)return toast('Type an activity and 1 to 365 days');if(!habits.includes(h)){habits.push(h);await setKV('habits',habits);render()}set({habit:h,days:n,start:today})}}
 $('#chal').onclick=()=>challenges(new Date().getFullYear(),new Date().getMonth());
+$('#streaks').onclick=()=>$('#chal').onclick();
 function render(){buddy();$('#date').value=cur.date;$('#day').textContent=fmt(cur.date,{weekday:'long'});$('#full').textContent=fmt(cur.date,{day:'numeric',month:'long',year:'numeric'});
 for(const k of['time','did','learnt'])$('#'+k).value=cur[k];grow($('#did'));grow($('#learnt'));
 $('#moods').innerHTML=MOODS.map(m=>`<button class="${cur.mood===m?'on':''}" aria-pressed="${cur.mood===m}">${m}</button>`).join('');
@@ -148,7 +151,9 @@ $('#habits').onchange=ev=>{const h=habits[ev.target.dataset.h];cur.done=ev.targe
 $('#habits').onclick=ev=>{const b=ev.target;if(b.dataset.rm&&armed(b)){habits.splice(+b.dataset.rm,1);setKV('habits',habits);render()}};
 $('#addh').onclick=()=>{const h=(prompt('New habit')||'').trim();if(h&&!habits.includes(h)){habits.push(h);setKV('habits',habits);render()}};
 function shrink(f){return new Promise((ok,no)=>{const i=new Image,u=URL.createObjectURL(f);i.onload=()=>{const k=Math.min(1,1200/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);URL.revokeObjectURL(u);ok(c.toDataURL('image/jpeg',.75))};i.onerror=no;i.src=u})}
-$('#file').onchange=async ev=>{const e=cur;for(const f of[...ev.target.files]){try{e.photos.push(await shrink(f));await write(e)}catch{toast('Could not read '+f.name+'. Try a JPG or PNG.')}}ev.target.value='';if(e===cur)render()};
+$('#file').onclick=()=>{busyUI=true;setTimeout(()=>busyUI=false,30000)};
+$('#file').onchange=async ev=>{busyUI=false;const e=cur;for(const f of[...ev.target.files]){try{e.photos.push(await shrink(f));await write(e)}catch{toast('Could not read '+f.name+'. Try a JPG or PNG.')}}ev.target.value='';if(e===cur)render()};
+$('#delEntry').onclick=()=>{if(armed($('#delEntry')))deleteEntry(cur)};
 const shift=n=>{const d=D(cur.date);d.setDate(d.getDate()+n);go(iso(d))};
 $('#prev').onclick=()=>shift(-1);$('#next').onclick=()=>shift(1);
 $('#date').onchange=ev=>ev.target.value&&go(ev.target.value);
@@ -162,7 +167,7 @@ $('#grid').onclick=ev=>{const b=ev.target.closest('[data-d]');if(b){$('#dlg').cl
 $('#index').onclick=()=>calendar(D(cur.date).getFullYear(),D(cur.date).getMonth());
 const card=e=>`<article class="card"><h2>${long(e.date)}</h2><div>${esc(e.time)} ${word(e.mood)}</div><h3>How I spent today</h3><p>${esc(e.did)}</p><h3>What I learnt today</h3><p>${esc(e.learnt)}</p>${e.photos.map(p=>`<figure class="pola"><img src="${esc(p)}"></figure>`).join('')}<div>Habits done (${e.done.length}): ${esc(e.done.join(', '))||'none'}</div></article>`;
 const text=e=>`${long(e.date)} ${e.time} ${word(e.mood)}\n\nHow I spent today:\n${e.did}\n\nWhat I learnt today:\n${e.learnt}\n\nHabits done: ${e.done.join(', ')||'none'}`;
-async function printNow(){await Promise.all([...document.querySelectorAll('#print img')].map(i=>i.decode().catch(()=>{})));window.print()}
+async function printNow(){busyUI=true;try{await Promise.all([...document.querySelectorAll('#print img')].map(i=>i.decode().catch(()=>{})));window.print()}finally{setTimeout(()=>busyUI=false,1000)}}
 $('#share').onclick=()=>{const e=cur;modal('<h2>Share this day</h2><p class="row"><button id="s1">Share…</button><button id="s2">Copy text</button><button id="s3">WhatsApp</button><button id="s4">Day PDF</button></p>');
 $('#s1').onclick=async()=>{if(!navigator.share)return toast('Sharing not supported here. Use Copy text.');const files=e.photos.map((p,i)=>new File([Uint8Array.from(atob(p.split(',')[1]),c=>c.charCodeAt(0))],`photo${i+1}.jpg`,{type:'image/jpeg'}));const d={text:text(e)};if(files.length&&navigator.canShare&&navigator.canShare({files}))d.files=files;try{await navigator.share(d)}catch(x){if(x.name!=='AbortError')toast('Could not share')}};
 $('#s2').onclick=async()=>{try{await navigator.clipboard.writeText(text(e));toast('Copied')}catch{toast('Could not copy')}};
@@ -183,13 +188,84 @@ $('#make').onclick=async()=>{const m=$('#mon').value;if(!m)return;flush();const 
 $('#print').innerHTML=`<p class="noprint row"><button id="back">Back</button><button id="pr">Print / Save PDF</button></p><div class="title"><h1>${fmt(m+'-01',{month:'long',year:'numeric'})}</h1><h2>My Diary My Way</h2></div>`+list.map(card).join('');document.body.classList.add('preview');scrollTo(0,0);
 $('#back').onclick=()=>document.body.classList.remove('preview');$('#pr').onclick=printNow}};
 $('#backup').onclick=async()=>{flush();const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({habits,challenge:ch,entries:await all()})],{type:'application/json'}));a.download='diary-backup-'+iso(new Date)+'.json';a.click()};
-$('#restore').onchange=async ev=>{const f=ev.target.files[0];if(!f)return;try{const b=JSON.parse(await f.text());if(!b||!Array.isArray(b.entries)||!Array.isArray(b.habits)||!b.entries.every(e=>e&&typeof e.date==='string'))throw 0;await Promise.all(Object.keys(timers).map(k=>write(cache[k])));const now=Date.now();await tx('entries','readwrite',s=>{for(const e of b.entries)s.put({time:'',did:'',learnt:'',mood:'',...e,photos:Array.isArray(e.photos)?e.photos:[],done:Array.isArray(e.done)?e.done:[],updated:now,dirty:1})});await setKV('habits',b.habits);habits=b.habits;ch=b.challenge||null;await setKV('challenge',ch);cache={};await go(cur.date);toast('Diary restored')}catch{toast('That file is not a diary backup')}ev.target.value=''};
+$('#restore').onclick=()=>{busyUI=true;setTimeout(()=>busyUI=false,30000)};
+$('#restore').onchange=async ev=>{busyUI=false;const f=ev.target.files[0];if(!f)return;try{const b=JSON.parse(await f.text());if(!b||!Array.isArray(b.entries)||!Array.isArray(b.habits)||!b.entries.every(e=>e&&typeof e.date==='string'))throw 0;await Promise.all(Object.keys(timers).map(k=>write(cache[k])));const now=Date.now();await tx('entries','readwrite',s=>{for(const e of b.entries)s.put({time:'',did:'',learnt:'',mood:'',...e,photos:Array.isArray(e.photos)?e.photos:[],done:Array.isArray(e.done)?e.done:[],deleted:!!e.deleted,updated:now,dirty:1})});await setKV('habits',b.habits);habits=b.habits;ch=b.challenge||null;await setKV('challenge',ch);cache={};await go(cur.date);toast('Diary restored')}catch{toast('That file is not a diary backup')}ev.target.value=''};
 const T=[['Sunset City','#f7b7d2','#b9a7e8','<circle cx="240" cy="160" r="28" fill="#fff3c4"/><circle cx="254" cy="150" r="26" fill="#e3afd9"/>'],['Morning Mint','#8fd8cc','#e2f7ea','<circle cx="70" cy="165" r="32" fill="#ffe58a"/><path d="M220 340V190M205 215h30v-18h-30zM220 190v-35" stroke="#4f9d95" stroke-width="8" fill="#4f9d95"/>'],['Night Bus Stop','#1d2547','#59648c','<path d="M40 180h3M90 140h3M260 170h3M200 130h3M150 180h3" stroke="#fff" stroke-width="4"/><path d="M230 420l25-170h15l45 170z" fill="#ffe9a066"/><path d="M260 420V250h-15M50 420v-90h90v90M40 330h110" stroke="#ddd" stroke-width="6" fill="none"/>'],['Moonlit Bridge','#8d5f9e','#f0a6b8','<circle cx="230" cy="165" r="38" fill="#fff6dd"/><path d="M0 390h320M0 390Q80 270 160 390Q240 270 320 390M80 330v60M240 330v60" stroke="#fff" stroke-width="5" fill="none"/>']];
 const C=[['#c9578f','#fbd9ea','#efe4fb'],['#2f8f83','#cdeee6','#f4fbe9'],['#4a568f','#d9ddf3','#fbf0cf'],['#8d5f9e','#f4d6e4','#ece0f5']];
 function cover(){C[theme].forEach((v,i)=>document.documentElement.style.setProperty(['--a','--s','--bg'][i],v));document.querySelector('meta[name=theme-color]').content=C[theme][0];const[n,a,b,x]=T[theme];$('#front').style.background=`linear-gradient(${a},${b})`;let c='';[90,130,70,150,100,120,80].forEach((h,i)=>{c+=`<rect x="${i*46}" y="${420-h}" width="42" height="${h}" fill="#3b2c5c55"/><rect x="${i*46+10}" y="${435-h}" width="8" height="10" fill="#fff1b8"/>`});$('#front').innerHTML=`<h1>My Diary<br>My Way</h1><svg viewBox="0 0 320 420" preserveAspectRatio="xMidYMax slice">${c}${x}</svg>`}
 $('#sw').innerHTML=T.map((t,i)=>`<button style="background:${t[1]}" title="${t[0]}" aria-label="${t[0]} cover" data-t="${i}"></button>`).join('');
 $('#sw').onclick=ev=>{if(ev.target.dataset.t){theme=+ev.target.dataset.t;cover();setKV('theme',theme)}};
-$('#front').onclick=async()=>{const p=db&&await tx('kv','readonly',s=>s.get('pin'));if(p&&await hash(prompt('Enter PIN')||'')!==p)return toast('Wrong PIN');$('#cover').classList.add('open')};$('#front').onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();$('#front').click()}};
-$('#close').onclick=()=>$('#cover').classList.remove('open');
+const b64=u=>btoa(String.fromCharCode(...u)),ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function hashPin(pin,salt=crypto.getRandomValues(new Uint8Array(16)),iter=100000){
+  const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(pin),'PBKDF2',false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},k,256);
+  const prev=db?await tx('kv','readonly',s=>s.get('pin')):null;
+  return{v:1,salt:b64(salt),hash:b64(new Uint8Array(bits)),iter,updated:Math.max(Date.now(),(prev?.updated||0)+1)};
+}
+async function verifyPin(pin,rec){
+  if(!rec)return false;
+  if(typeof rec==='string')return await hash(pin)===rec;
+  const res=await hashPin(pin,ub64(rec.salt),rec.iter||100000);
+  if(res.hash.length!==rec.hash.length)return false;
+  let d=0;for(let i=0;i<res.hash.length;i++)d|=res.hash.charCodeAt(i)^rec.hash.charCodeAt(i);
+  return d===0;
+}
+const DELAYS=[0,2,5,15,30,60];
+let pinBusy=false;
+$('#pinDlg').addEventListener('cancel',ev=>{if(!pinUnlocked)ev.preventDefault()});
+async function openPinModal(mode){
+  if(pinBusy)return false;pinBusy=true;
+  const d=$('#pinDlg');
+  const existing=await tx('kv','readonly',s=>s.get('pin'));
+  const m=mode||(existing?'verify':'setup');
+  return new Promise(resolve=>{
+    const done=ok=>{pinBusy=false;if(d.open)d.close();resolve(ok)};
+    const draw=(err='')=>{
+      const isSetup=m==='setup'||m==='reset'||m==='change';
+      const title=m==='setup'?'Create diary PIN':m==='reset'?'Reset diary PIN':m==='change'?'Change diary PIN':'Enter diary PIN';
+      const note=m==='setup'?'A diary PIN is required on every device to protect your diary.':m==='change'?'Enter your current PIN and choose a new PIN.':'Enter your diary PIN to unlock.';
+      d.innerHTML=`<form id="pinForm" style="display:grid;gap:10px"><h2>${title}</h2><p style="margin:0;font-size:14px">${note}</p>${m==='change'?'<input id="pinOld" type="password" inputmode="numeric" minlength="4" maxlength="16" placeholder="Current PIN" autocomplete="off" required>':''}<input id="pin1" type="password" inputmode="numeric" minlength="4" maxlength="16" placeholder="${isSetup?'New PIN (4+ characters)':'PIN'}" autocomplete="off" required>${isSetup?'<input id="pin2" type="password" inputmode="numeric" minlength="4" maxlength="16" placeholder="Confirm PIN" autocomplete="off" required>':''}<div id="pinErr" style="color:#b00020;font-size:13px;min-height:18px">${esc(err)}</div><div class="row"><button type="submit">${isSetup?'Save PIN':'Unlock'}</button>${m==='verify'?'<button type="button" id="pinForgot">Forgot PIN?</button>':m==='change'?'<button type="button" id="pinCancel">Cancel</button>':''}</div></form>`;
+      if(!d.open)d.showModal();
+      const f=$('#pinForm'),msg=t=>$('#pinErr').textContent=t;
+      if($('#pinCancel'))$('#pinCancel').onclick=()=>done(false);
+      if($('#pinForgot'))$('#pinForgot').onclick=()=>{done(false);window.recoverPin?window.recoverPin():toast('PIN recovery requires Supabase sync')};
+      f.onsubmit=async ev=>{
+        ev.preventDefault();
+        if(m==='verify'||m==='change'){
+          const lk=(await tx('kv','readonly',s=>s.get('pinLock')))||{fails:0,until:0};
+          const waitSec=Math.ceil((lk.until-Date.now())/1000);
+          if(waitSec>0)return msg(`Too many wrong attempts. Wait ${waitSec}s.`);
+          const val=m==='change'?$('#pinOld').value:$('#pin1').value;
+          const ok=await verifyPin(val,existing);
+          if(!ok){
+            const fails=lk.fails+1,sec=DELAYS[Math.min(fails,DELAYS.length-1)];
+            await tx('kv','readwrite',s=>s.put({fails,until:Date.now()+sec*1000},'pinLock'));
+            return msg(sec?`Wrong PIN. Wait ${sec}s before trying again.`:'Wrong PIN.');
+          }
+          await tx('kv','readwrite',s=>s.put({fails:0,until:0},'pinLock'));
+          if(m==='verify'){
+            if(typeof existing==='string'){const up=await hashPin(val);await tx('kv','readwrite',s=>s.put(up,'pin'));window.queueSync?.()}
+            pinUnlocked=true;$('#cover').classList.add('open');return done(true);
+          }
+        }
+        const p1=$('#pin1').value,p2=$('#pin2').value;
+        if(p1.length<4)return msg('PIN must be at least 4 characters');
+        if(p1!==p2)return msg('PINs do not match');
+        const rec=await hashPin(p1);await tx('kv','readwrite',s=>s.put(rec,'pin'));
+        window.queueSync?.();pinUnlocked=true;$('#cover').classList.add('open');toast('PIN saved');done(true);
+      };
+    };
+    draw();
+  });
+}
+window.diaryPin={
+  isUnlocked:()=>pinUnlocked,
+  lock:()=>{pinUnlocked=false;$('#cover').classList.remove('open')},
+  hasPin:async()=>!!(db&&await tx('kv','readonly',s=>s.get('pin'))),
+  promptUnlock:()=>openPinModal(),
+  setup:mode=>openPinModal(mode||'setup'),
+};
+$('#front').onclick=async()=>{if(!db)return;if(pinUnlocked){$('#cover').classList.add('open');return}await openPinModal()};$('#front').onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();$('#front').click()}};
+$('#close').onclick=()=>window.diaryPin.lock();
 (async()=>{cover();try{db=await open();habits=await tx('kv','readonly',s=>s.get('habits'))||habits;theme=await tx('kv','readonly',s=>s.get('theme'))||0;ch=await tx('kv','readonly',s=>s.get('challenge'))||null;cover();await go(iso(new Date))}catch{alert('Storage is blocked. Open this file in Chrome or Safari, outside private mode.')}})();
 </script><script src="supabase.js"></script><script src="config.js"></script><script src="sync.js"></script></body></html>
