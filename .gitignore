@@ -1,0 +1,10 @@
+*.json
+.env
+.env.*
+*.local
+*.log
+test_*.js
+*.test.js
+node_modules/
+.DS_Store
+Thumbs.db
